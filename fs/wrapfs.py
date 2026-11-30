@@ -371,6 +371,11 @@ class WrapFS(FS, typing.Generic[_F]):
         meta = self.delegate_fs().getmeta(namespace=namespace)
         return meta
 
+    def quota_usage(self):
+        # type: () -> Optional[int]
+        self.check()
+        return self.delegate_fs().quota_usage()
+
     def getsize(self, path):
         # type: (Text) -> int
         self.check()

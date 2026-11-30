@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
+### Added
+
+- `fs.memoryfs.MemoryFS` now accepts a `max_bytes` keyword argument to cap
+  the total number of bytes occupied by file contents. Passing a
+  non-negative integer enables the quota; booleans and other invalid values
+  raise a `ValueError`. The new `MemoryFS.quota_usage` method reports the
+  current usage, or `None` when no quota is configured. A file is counted
+  once as long as it has a directory entry or an open handle, so removing or
+  overwriting a file only reclaims its space when its last handle closes.
+  Writes or truncations that would exceed the quota raise
+  `fs.errors.InsufficientStorage` without changing the file contents, the
+  handle position or the recorded usage. `MemoryFS.copy`, `MemoryFS.upload`
+  and the convenience writers buffer the full new contents and publish the
+  destination atomically. Sub-filesystems returned by `opendir` and
+  `makedir` share the quota of their root volume.
+
 
 ## [2.4.16] - 2022-05-02
 

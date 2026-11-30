@@ -1066,6 +1066,22 @@ class FS(object):
         """
         return self._lock
 
+    def quota_usage(self):
+        # type: () -> Optional[int]
+        """Get the number of bytes currently used against a quota.
+
+        Filesystems that do not support storage quotas return `None`,
+        which is also the default implementation. Filesystems with a
+        configurable limit (such as `~fs.memoryfs.MemoryFS`) override
+        this method to report the current live usage.
+
+        Returns:
+            int: the number of bytes currently occupied, or `None` if
+            no quota is configured / supported.
+
+        """
+        return None
+
     def movedir(self, src_path, dst_path, create=False, preserve_time=False):
         # type: (Text, Text, bool, bool) -> None
         """Move directory ``src_path`` to ``dst_path``.
