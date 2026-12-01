@@ -19,7 +19,7 @@ from .copy import copy_modified_time
 from .enums import ResourceType, Seek
 from .info import Info
 from .mode import Mode
-from .path import iteratepath, normpath, split
+from .path import isparent, iteratepath, join, normpath, split
 
 if typing.TYPE_CHECKING:
     from typing import (
@@ -562,6 +562,122 @@ class MemoryFS(FS):
                 self._detach_tree(child)
             else:
                 self._detach_file_entry(child)
+
+    def _check_merge(self, src_entry, dst_entry, dst_path):
+        # type: (_DirEntry, _DirEntry, Text) -> None
+        """Check that ``src_entry`` can be merged into ``dst_entry``.
+
+        No entry is modified. Raises `~fs.errors.ResourceInvalid` if a
+        file is found where a directory is expected (or the other way
+        around) anywhere in the tree.
+
+        """
+        for name in src_entry.list():
+            src_child = typing.cast(_DirEntry, src_entry.get_entry(name))
+            dst_child = dst_entry.get_entry(name)
+            if dst_child is None:
+                continue
+            if src_child.is_dir != dst_child.is_dir:
+                raise errors.ResourceInvalid(path=join(dst_path, name))
+            if src_child.is_dir:
+                self._check_merge(src_child, dst_child, join(dst_path, name))
+
+    def _merge_entries(self, src_entry, dst_entry, dst_path):
+        # type: (_DirEntry, _DirEntry, Text) -> None
+        """Move the children of ``src_entry`` into ``dst_entry``.
+
+        Directories with the same name are merged recursively, and files
+        with the same name replace the destination entry. Entries only
+        present on the destination are left untouched. ``_check_merge``
+        must have been called first: this method cannot fail.
+
+        File entries are relinked rather than copied, so their contents
+        and open handles are retained and the volume usage does not
+        change. A replaced destination file stops being charged when
+        the move takes effect, unless it still has open handles, in
+        which case it remains charged until the last one is closed.
+
+        """
+        for name in list(src_entry.list()):
+            src_child = typing.cast(_DirEntry, src_entry.get_entry(name))
+            dst_child = dst_entry.get_entry(name)
+            if dst_child is None:
+                src_entry.remove_entry(name)
+                dst_entry.set_entry(name, src_child)
+                src_child.name = name
+            elif src_child.is_dir:
+                self._merge_entries(src_child, dst_child, join(dst_path, name))
+            else:
+                src_entry.remove_entry(name)
+                self._detach_file_entry(dst_child)
+                dst_entry.set_entry(name, src_child)
+                src_child.name = name
+
+    def _move_dir_merge(self, src_path, dst_path):
+        # type: (Text, Text) -> None
+        """Merge the directory at ``src_path`` into ``dst_path``.
+
+        Both paths must refer to this volume (views are resolved by the
+        caller). Everything is validated before the tree is modified, so
+        a failure never leaves a partial merge behind or changes the
+        volume usage. The merge itself relinks existing entries instead
+        of copying their contents, which makes it work even when the
+        volume quota is already exhausted.
+
+        """
+        _src_path = self.validatepath(src_path)
+        _dst_path = self.validatepath(dst_path)
+
+        with self._lock:
+            if _src_path == _dst_path:
+                src_entry = self._get_dir_entry(_src_path)
+                if src_entry is None:
+                    raise errors.ResourceNotFound(src_path)
+                if not src_entry.is_dir:
+                    raise errors.DirectoryExpected(src_path)
+                return
+
+            if isparent(_src_path, _dst_path) or isparent(_dst_path, _src_path):
+                raise errors.InvalidPath(src_path)
+
+            src_dir, src_name = split(_src_path)
+            src_parent = self._get_dir_entry(src_dir)
+            if src_parent is None or not src_parent.is_dir:
+                raise errors.ResourceNotFound(src_path)
+            src_entry = src_parent.get_entry(src_name)
+            if src_entry is None:
+                raise errors.ResourceNotFound(src_path)
+            if not src_entry.is_dir:
+                raise errors.DirectoryExpected(src_path)
+
+            if _dst_path == "/":
+                dst_parent = self.root
+                dst_name = ""
+                dst_entry = self.root  # type: Optional[_DirEntry]
+            else:
+                dst_dir, dst_name = split(_dst_path)
+                dst_parent = self._get_dir_entry(dst_dir)
+                if dst_parent is None or not dst_parent.is_dir:
+                    raise errors.ResourceNotFound(dst_path)
+                dst_entry = dst_parent.get_entry(dst_name)
+
+            if dst_entry is not None and not dst_entry.is_dir:
+                raise errors.DirectoryExpected(dst_path)
+
+            if dst_entry is not None:
+                # Validate the whole tree before modifying anything.
+                self._check_merge(src_entry, dst_entry, _dst_path)
+
+            # Directory changes and quota bookkeeping happen together, so
+            # that concurrent listings and quota queries observe the
+            # merge as a single step.
+            with self._quota_lock:
+                if dst_entry is None:
+                    dst_parent.set_entry(dst_name, src_entry)
+                    src_entry.name = dst_name
+                else:
+                    self._merge_entries(src_entry, dst_entry, _dst_path)
+                src_parent.remove_entry(src_name)
 
     def __repr__(self):
         # type: () -> str

@@ -273,6 +273,113 @@ class TestMemoryFSQuota(unittest.TestCase):
         self.assertEqual(mem_fs.quota_usage(), 20)
         mem_fs.close()
 
+    def test_move_dir_merge_does_not_consume_quota(self):
+        # Moving a directory into another one relinks the entries instead
+        # of copying them, so it must work even on a full volume.
+        mem_fs = memoryfs.MemoryFS(max_bytes=10)
+        mem_fs.makedirs("src/sub")
+        mem_fs.writebytes("src/a", b"a" * 5)
+        mem_fs.writebytes("src/sub/b", b"b" * 5)
+        mem_fs.makedir("dst")
+        self.assertEqual(mem_fs.quota_usage(), 10)
+
+        fs.move.move_dir(mem_fs, "src", mem_fs, "dst")
+
+        self.assertFalse(mem_fs.exists("src"))
+        self.assertEqual(mem_fs.readbytes("dst/a"), b"a" * 5)
+        self.assertEqual(mem_fs.readbytes("dst/sub/b"), b"b" * 5)
+        self.assertEqual(mem_fs.quota_usage(), 10)
+        mem_fs.close()
+
+    def test_move_dir_merge_destination_only_left_in_place(self):
+        mem_fs = memoryfs.MemoryFS(max_bytes=100)
+        mem_fs.makedirs("src")
+        mem_fs.makedirs("dst/keep")
+        mem_fs.writebytes("src/a", b"a" * 5)
+        mem_fs.writebytes("dst/keep/b", b"b" * 5)
+
+        fs.move.move_dir(mem_fs, "src", mem_fs, "dst")
+
+        self.assertFalse(mem_fs.exists("src"))
+        self.assertEqual(mem_fs.readbytes("dst/a"), b"a" * 5)
+        self.assertEqual(mem_fs.readbytes("dst/keep/b"), b"b" * 5)
+        self.assertEqual(mem_fs.quota_usage(), 10)
+        mem_fs.close()
+
+    def test_move_dir_merge_replaces_same_name_file(self):
+        mem_fs = memoryfs.MemoryFS(max_bytes=100)
+        mem_fs.makedirs("src")
+        mem_fs.makedirs("dst")
+        mem_fs.writebytes("src/f", b"s" * 20)
+        mem_fs.writebytes("dst/f", b"d" * 30)
+
+        fs.move.move_dir(mem_fs, "src", mem_fs, "dst")
+
+        self.assertEqual(mem_fs.readbytes("dst/f"), b"s" * 20)
+        self.assertEqual(mem_fs.quota_usage(), 20)
+        mem_fs.close()
+
+    def test_move_dir_merge_keeps_open_handles(self):
+        mem_fs = memoryfs.MemoryFS(max_bytes=100)
+        mem_fs.makedirs("src")
+        mem_fs.makedirs("dst")
+        mem_fs.writebytes("src/f", b"s" * 20)
+        mem_fs.writebytes("dst/f", b"d" * 30)
+        src_handle = mem_fs.openbin("src/f", "r+b")
+        dst_handle = mem_fs.openbin("dst/f", "rb")
+
+        fs.move.move_dir(mem_fs, "src", mem_fs, "dst")
+
+        # The moved entry and the replaced destination entry are still
+        # charged while their handles are open.
+        self.assertEqual(mem_fs.quota_usage(), 50)
+        # The source handle reads and writes the same file at its new path.
+        src_handle.seek(0)
+        src_handle.write(b"x" * 20)
+        self.assertEqual(src_handle.read(), b"")
+        src_handle.seek(0)
+        self.assertEqual(src_handle.read(), b"x" * 20)
+        self.assertEqual(mem_fs.readbytes("dst/f"), b"x" * 20)
+        # The old destination handle keeps reading the old contents.
+        self.assertEqual(dst_handle.read(), b"d" * 30)
+        dst_handle.close()
+        self.assertEqual(mem_fs.quota_usage(), 20)
+        src_handle.close()
+        self.assertEqual(mem_fs.quota_usage(), 20)
+        mem_fs.close()
+
+    def test_move_dir_merge_releases_closed_destination(self):
+        mem_fs = memoryfs.MemoryFS(max_bytes=100)
+        mem_fs.makedirs("src")
+        mem_fs.makedirs("dst")
+        mem_fs.writebytes("src/f", b"s" * 20)
+        mem_fs.writebytes("dst/f", b"d" * 30)
+
+        fs.move.move_dir(mem_fs, "src", mem_fs, "dst")
+
+        # Nothing keeps the replaced destination entry alive.
+        self.assertEqual(mem_fs.quota_usage(), 20)
+        mem_fs.close()
+
+    def test_move_dir_views_share_root_quota(self):
+        mem_fs = memoryfs.MemoryFS(max_bytes=10)
+        mem_fs.makedirs("outer/inner/src/sub")
+        mem_fs.writebytes("outer/inner/src/sub/f", b"a" * 5)
+        mem_fs.writebytes("outer/inner/src/g", b"b" * 5)
+        mem_fs.makedirs("outer/inner/dst")
+        self.assertEqual(mem_fs.quota_usage(), 10)
+
+        src_view = mem_fs.opendir("outer").opendir("inner").opendir("src")
+        dst_view = mem_fs.opendir("outer/inner/dst")
+
+        fs.move.move_dir(src_view, "/", dst_view, "/")
+
+        self.assertFalse(mem_fs.exists("outer/inner/src/sub/f"))
+        self.assertEqual(mem_fs.readbytes("outer/inner/dst/sub/f"), b"a" * 5)
+        self.assertEqual(mem_fs.readbytes("outer/inner/dst/g"), b"b" * 5)
+        self.assertEqual(mem_fs.quota_usage(), 10)
+        mem_fs.close()
+
     def test_views_share_root_quota(self):
         mem_fs = memoryfs.MemoryFS(max_bytes=50)
         root_view = mem_fs.opendir("/")

@@ -24,6 +24,20 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
   destination atomically. Sub-filesystems returned by `opendir` and
   `makedir` share the quota of their root volume.
 
+### Changed
+
+- `fs.move.move_dir` now merges the source directory into the destination
+  and then removes the source path, instead of blindly copying over the
+  destination. Items only present on the destination are kept, same-named
+  directories are merged recursively and same-named files are replaced;
+  a file/directory name collision raises `fs.errors.ResourceInvalid`.
+  When both paths refer to the same volume, including views returned by
+  `FS.opendir` (nested arbitrarily), directory entries are relinked
+  instead of copied: it works on a full `MemoryFS` volume, keeps open
+  handles usable and updates quota accounting atomically. Moving a path
+  on to itself is a no-op, and moving one path into its own ancestor (or
+  vice versa) raises `fs.errors.InvalidPath`.
+
 
 ## [2.4.16] - 2022-05-02
 
